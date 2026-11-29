@@ -23,7 +23,7 @@ import numpy as np
 from numpy.lib.stride_tricks import sliding_window_view
 
 _NTHREADS = max(1, min(8, os.cpu_count() or 1))
-_POOL = ThreadPoolExecutor(_NTHREADS) if _NTHREADS > 1 else None
+_POOL = ThreadPoolExecutor(_NTHREADS - 1) if _NTHREADS > 1 else None
 _EPS = np.finfo(np.float64).eps
 _TOL = 1e-8
 
@@ -122,22 +122,32 @@ def ssd_template_match(images: np.ndarray, templates: np.ndarray) -> np.ndarray:
 
     c = float(templates.mean())
     K = templates - c
-    FK = np.fft.rfft2(K[:, ::-1, ::-1], s=(H, W))
-    FK *= -2.0
+    Kr = K[:, ::-1, ::-1]
+    FK = np.empty((T, H, W // 2 + 1), dtype=np.complex128)
     k2 = np.einsum("tij,tij->t", K, K)
     e_img = np.empty(B)
     e_row = np.empty(B)
     s2max = np.empty(B)
 
+    have_lock = _LOCK.acquire(blocking=False)
     nchunks = min(_NTHREADS, B)
-    if _POOL is None or B * T * H * W < 20000:
+    if not have_lock or _POOL is None or B * T * H * W < 20000:
         nchunks = 1
     bounds = [B * k // nchunks for k in range(nchunks + 1)]
+    tbounds = [T * k // nchunks for k in range(nchunks + 1)]
+    barrier = threading.Barrier(nchunks) if nchunks > 1 else None
     # The DC bin of the product carries the constant sum(template^2) term.
     dc = k2 * float(H * W)
-    have_lock = _LOCK.acquire(blocking=False)
 
     def work(k: int) -> None:
+        try:
+            _work(k)
+        except BaseException:
+            if barrier is not None:
+                barrier.abort()
+            raise
+
+    def _work(k: int) -> None:
         b0, b1 = bounds[k], bounds[k + 1]
         n = b1 - b0
         if have_lock:
@@ -147,6 +157,13 @@ def ssd_template_match(images: np.ndarray, templates: np.ndarray) -> np.ndarray:
         I, FI, P, R = buf
         np.subtract(images[b0:b1], c, out=I)
         _rfft2(I, FI)
+        t0, t1 = tbounds[k], tbounds[k + 1]
+        if t1 > t0:
+            fk = FK[t0:t1]
+            fk[...] = np.fft.rfft2(Kr[t0:t1], s=(H, W))
+            fk *= -2.0
+        if barrier is not None:
+            barrier.wait()
         np.multiply(FI[:, None], FK[None], out=P)
         P[:, :, 0, 0] += dc
         _ifft(P, P)
@@ -165,9 +182,12 @@ def ssd_template_match(images: np.ndarray, templates: np.ndarray) -> np.ndarray:
         if nchunks == 1:
             work(0)
         else:
-            futs = [_POOL.submit(work, k) for k in range(nchunks)]
-            for f in futs:
-                f.result()
+            futs = [_POOL.submit(work, k) for k in range(1, nchunks)]
+            try:
+                work(0)
+            finally:
+                for f in futs:
+                    f.result()
     finally:
         if have_lock:
             _LOCK.release()
