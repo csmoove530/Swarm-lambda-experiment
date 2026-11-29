@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import math
 import os
+import threading
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
@@ -37,6 +38,23 @@ except (AttributeError, OSError):
     _NTHREADS = os.cpu_count() or 1
 _NTHREADS = max(1, min(_NTHREADS, 8))
 _POOL = ThreadPoolExecutor(_NTHREADS) if _NTHREADS > 1 else None
+_FFT_OUT = np.lib.NumpyVersion(np.__version__) >= "2.0.0"
+_LOCAL = threading.local()
+_SCRATCH_MAX = 1 << 25
+
+
+def _scratch(name, shape, dtype):
+    """Per-thread reusable work buffer (avoids page-faulting fresh memory)."""
+    size = math.prod(shape)
+    if size * np.dtype(dtype).itemsize > _SCRATCH_MAX:
+        return np.empty(shape, dtype=dtype)
+    pool = getattr(_LOCAL, "bufs", None)
+    if pool is None:
+        pool = _LOCAL.bufs = {}
+    buf = pool.get(name)
+    if buf is None or buf.dtype != dtype or buf.size < size:
+        buf = pool[name] = np.empty(size, dtype=dtype)
+    return buf[:size].reshape(shape)
 
 
 def _check(images, templates):
@@ -121,15 +139,27 @@ def _fft_path(images, templates, tsq, out):
     B, H, W = images.shape
     T, th, tw = templates.shape
     oh, ow = H - th + 1, W - tw + 1
-    G = np.fft.rfft2(templates * -2.0, s=(H, W)).conj()
-    dc = tsq * float(H * W)
+    nk = W // 2 + 1
+    # Row-wise real FFTs along W; the sum over template rows is done in the
+    # frequency domain as one small complex matmul per frequency.
+    # G[k, d, t] = conj(rfft(-2 * templates[t, d, :]))[k]
+    G = np.fft.rfft(templates * -2.0, n=W, axis=2).conj().transpose(2, 1, 0)
+    G = np.ascontiguousarray(G)[:, None]
+    dc = tsq * float(W)
 
     def work(b0, b1, t0, t1):
         x = images[b0:b1]
-        P = np.fft.rfft2(x)[:, None] * G[None, t0:t1]
-        P[:, :, 0, 0] += dc[t0:t1]
-        r = np.fft.ifft(P, axis=2)[:, :, :oh]
-        r = np.fft.irfft(r, n=W, axis=3)
+        nb, nt = b1 - b0, t1 - t0
+        F = np.fft.rfft(x, axis=2)
+        Fs = sliding_window_view(F, th, axis=1).transpose(2, 0, 1, 3)
+        C = _scratch("C", (nb, nt, oh, nk), np.complex128)
+        np.matmul(Fs, G[..., t0:t1], out=C.transpose(3, 0, 2, 1))
+        C[..., 0] += dc[t0:t1, None]
+        if _FFT_OUT:
+            r = _scratch("R", (nb, nt, oh, W), np.float64)
+            np.fft.irfft(C, n=W, axis=3, out=r)
+        else:
+            r = np.fft.irfft(C, n=W, axis=3)
         w = _window_energy(x, th, tw)
         np.add(r[..., :ow], w[:, None], out=out[b0:b1, t0:t1])
 
