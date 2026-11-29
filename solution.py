@@ -144,12 +144,11 @@ def _fft_path(images: np.ndarray, templates: np.ndarray) -> np.ndarray:
     n = th * tw
 
     spectra = {}
+    nI2 = np.empty(B)  # sum x^2
+    nI4 = np.empty(B)  # sum x^4
     ready = threading.Event()
 
     buf = np.empty((B, T, oh, W))
-    nI2 = np.empty(B)  # sum x^2
-    nI4 = np.empty(B)  # sum x^4
-    mx2 = np.empty(B)  # max x^2
 
     def work(bs):
         s2 = _scratch("s2", (2, H, W), np.float64)
@@ -164,7 +163,6 @@ def _fft_path(images: np.ndarray, templates: np.ndarray) -> np.ndarray:
             sq = s2[1]
             np.multiply(x, x, out=sq)
             nI2[b] = sq.sum()
-            mx2[b] = sq.max()
             nI4[b] = np.einsum("ij,ij->", sq, sq)
             # Transposed (strided) FFT outputs keep every FFT on the last axis.
             if _FFT_OUT:
@@ -221,9 +219,8 @@ def _fft_path(images: np.ndarray, templates: np.ndarray) -> np.ndarray:
         + (np.sqrt(nI4) * math.sqrt(n))[:, None]
         + (ST * math.sqrt(H * W))[None, :]
     )
-    si_max = np.minimum(nI2, mx2 * n)
-    e_lin = 4.0 * (n + th + tw + 4) * _EPS
-    bound_bt = corr_err + e_lin * (si_max[:, None] + ST[None, :])  # (B, T)
+    # Every term comes out of the FFT; this only covers final rounding with slack.
+    bound_bt = corr_err + (16.0 * _EPS) * (nI2[:, None] + ST[None, :])  # (B, T)
     floor = _SAFETY * _TOL
     if bool(np.all(bound_bt <= floor)):
         return out
