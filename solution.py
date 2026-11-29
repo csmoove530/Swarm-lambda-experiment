@@ -12,7 +12,6 @@ import inspect
 import os
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from functools import lru_cache
 
 import numpy as np
 from numpy.lib.stride_tricks import sliding_window_view
@@ -32,23 +31,6 @@ def _pool():
     if _POOL is None:
         _POOL = ThreadPoolExecutor(_NTHREADS - 1)
     return _POOL
-
-
-@lru_cache(maxsize=32)
-def _dft(n, m, k):
-    """(m, k) matrix of exp(+2j*pi*a*b/n): conjugated forward DFT twiddles."""
-    ab = (np.arange(m)[:, None] * np.arange(k)[None, :]) % n
-    e = np.exp((2j * np.pi / n) * ab)
-    e.flags.writeable = False
-    return e
-
-
-def _template_spectrum(y, H, W):
-    """conj(rfft2(y, s=(H, W))) for a small zero-padded template stack."""
-    T, th, tw = y.shape
-    if th <= 32 and tw <= 32:
-        return _dft(H, th, H).T @ (y @ _dft(W, tw, W // 2 + 1))
-    return np.fft.rfft2(y, s=(H, W)).conj()
 
 
 def _buffers(key, specs):
@@ -157,7 +139,7 @@ def ssd_template_match(images: np.ndarray, templates: np.ndarray) -> np.ndarray:
     y = templates - c
     tt = np.einsum("tij,tij->t", y, y)
     HW = H * W
-    fy = _template_spectrum(y * -2.0, H, W)
+    fy = np.fft.rfft2(y * -2.0, s=(H, W)).conj()
     # Adding tt * H * W to the DC bin adds tt to every output pixel.
     dc = tt * HW
     lo = np.empty((B, T))
@@ -181,7 +163,7 @@ def ssd_template_match(images: np.ndarray, templates: np.ndarray) -> np.ndarray:
     # Conservative per-(b, t) bound on the absolute error of every entry.
     lg = np.log2(HW) + 4.0
     n = th * tw
-    bound = _EPS * (32.0 * lg + 8.0 * (th + tw) * np.sqrt(n)) * (
+    bound = 16.0 * _EPS * lg * (
         2.0 * np.sqrt(xx)[:, None] * np.sqrt(tt)[None, :] + tt[None, :]
     ) + _EPS * (n + th + tw + 8.0) * (xx[:, None] + tt[None, :])
     flag = bound > _ATOL + _RTOL * np.maximum(lo, 0.0)
