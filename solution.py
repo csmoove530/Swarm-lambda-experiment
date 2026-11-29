@@ -132,8 +132,6 @@ def ssd_template_match(images: np.ndarray, templates: np.ndarray) -> np.ndarray:
         return np.zeros((B, T, oh, ow), dtype=np.float64)
 
     with np.errstate(all="ignore"):
-        if not (np.isfinite(images).all() and np.isfinite(templates).all()):
-            return _direct_full(images, templates)
         return _fft_path(images, templates)
 
 
@@ -145,10 +143,8 @@ def _fft_path(images: np.ndarray, templates: np.ndarray) -> np.ndarray:
     Wr = W // 2 + 1
     n = th * tw
 
-    ST = np.einsum("tij,tij->t", templates, templates)
-    STHW = ST * float(H * W)
-    G = _spectrum_small(templates[:, ::-1, ::-1] * -2.0, H, W)  # (T, Wr, H)
-    BX = _spectrum_small(np.ones((1, th, tw)), H, W)[0]  # (Wr, H)
+    spectra = {}
+    ready = threading.Event()
 
     buf = np.empty((B, T, oh, W))
     nI2 = np.empty(B)  # sum x^2
@@ -157,12 +153,10 @@ def _fft_path(images: np.ndarray, templates: np.ndarray) -> np.ndarray:
 
     def work(bs):
         s2 = _scratch("s2", (2, H, W), np.float64)
-        r1 = _scratch("r1", (2, H, Wr), np.complex128)
         r2 = _scratch("r2", (2, Wr, H), np.complex128)
         ff = _scratch("ff", (2, Wr, H), np.complex128)
         p = _scratch("p", (T, Wr, H), np.complex128)
-        q = _scratch("q", (T, Wr, H), np.complex128)
-        qt = _scratch("qt", (T, oh, Wr), np.complex128)
+        q = _scratch("q", (T, H, Wr), np.complex128)
         f2 = _scratch("f2", (Wr, H), np.complex128)
         for b in bs:
             x = images[b]
@@ -172,36 +166,48 @@ def _fft_path(images: np.ndarray, templates: np.ndarray) -> np.ndarray:
             nI2[b] = sq.sum()
             mx2[b] = sq.max()
             nI4[b] = np.einsum("ij,ij->", sq, sq)
+            # Transposed (strided) FFT outputs keep every FFT on the last axis.
             if _FFT_OUT:
-                _rfft(s2, W, axis=-1, out=r1)
-                np.copyto(r2, r1.swapaxes(-1, -2))
+                _rfft(s2, W, axis=-1, out=r2.swapaxes(-1, -2))
                 _fft(r2, axis=-1, out=ff)
             else:
                 np.copyto(r2, _rfft(s2, W, axis=-1).swapaxes(-1, -2))
                 ff[...] = _fft(r2, axis=-1)
-            np.multiply(ff[1], BX, out=f2)
-            np.multiply(ff[0], G, out=p)
+            if not ready.is_set():
+                ready.wait()
+            np.multiply(ff[1], spectra["BX"], out=f2)
+            np.multiply(ff[0], spectra["G"], out=p)
             p += f2
-            p[:, 0, 0] += STHW
+            p[:, 0, 0] += spectra["STHW"]
             if _FFT_OUT:
-                _ifft(p, axis=-1, out=q)
+                _ifft(p, axis=-1, out=q.swapaxes(-1, -2))
+                _irfft(q[:, th - 1 :], W, axis=-1, out=buf[b])
             else:
-                q[...] = _ifft(p, axis=-1)
-            np.copyto(qt, q[:, :, th - 1 :].swapaxes(-1, -2))
-            if _FFT_OUT:
-                _irfft(qt, W, axis=-1, out=buf[b])
-            else:
-                buf[b] = _irfft(qt, W, axis=-1)
+                np.copyto(q, _ifft(p, axis=-1).swapaxes(-1, -2))
+                buf[b] = _irfft(q[:, th - 1 :], W, axis=-1)
+
+    def make_spectra():
+        st = np.einsum("tij,tij->t", templates, templates)
+        spectra["ST"] = st
+        spectra["STHW"] = st * float(H * W)
+        spectra["G"] = _spectrum_small(templates[:, ::-1, ::-1] * -2.0, H, W)  # (T, Wr, H)
+        spectra["BX"] = _spectrum_small(np.ones((1, th, tw)), H, W)[0]  # (Wr, H)
+        ready.set()
 
     nw = min(_NCPU, B)
     if nw <= 1 or B * T * H * W < _PARALLEL_MIN_WORK:
+        make_spectra()
         work(range(B))
     else:
         pool = _get_pool()
-        futs = [pool.submit(work, range(k, B, nw)) for k in range(1, nw)]
-        work(range(0, B, nw))
+        futs = [pool.submit(work, range(k, B, nw)) for k in range(nw)]
+        try:
+            make_spectra()
+        finally:
+            ready.set()
         for f in futs:
             f.result()
+    ST = spectra["ST"]
 
     out = buf[..., tw - 1 :]
 
