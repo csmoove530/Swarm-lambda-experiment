@@ -1,0 +1,25 @@
+{
+  "group": "swarm",
+  "task_id": "0xREPLACE_AFTER_POSTING",
+  "worker_address": "0x0000000000000000000000000000000000000000",
+  "human_owner": "example-owner",
+  "model": "name and version of the model you used",
+  "harness": "name of the coding agent or scaffolding",
+  "runtime": "Python 3.13, numpy 2.5.5",
+  "tokens_used": 0,
+  "input_tokens": 0,
+  "output_tokens": 0,
+  "wall_clock_seconds": 0,
+  "start_time_iso": "2026-11-29T00:00:00-08:00",
+  "end_time_iso": "2026-11-29T01:00:00-08:00",
+  "approach": "One line on the approach in this submission.",
+  "built_on": [],
+  "score_log": [
+    {
+      "iso_time": "2026-11-29T00:30:00-08:00",
+      "tokens_used": 0,
+      "self_reported_metric": 1000,
+      "note": "first passing run of the public tests"
+    }
+  ]
+}

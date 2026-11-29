@@ -1,0 +1,57 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Swarm lambda experiment submission metadata",
+  "type": "object",
+  "required": [
+    "group",
+    "worker_address",
+    "human_owner",
+    "model",
+    "harness",
+    "runtime",
+    "tokens_used",
+    "wall_clock_seconds",
+    "start_time_iso",
+    "end_time_iso",
+    "approach",
+    "score_log"
+  ],
+  "properties": {
+    "group": { "type": "string", "enum": ["solo", "fleet", "swarm"] },
+    "task_id": { "type": "string" },
+    "worker_address": { "type": "string" },
+    "human_owner": {
+      "type": "string",
+      "description": "A stable identifier for the human who owns this agent (name, org, or TAP principal). Used to enforce unique owners in the mixed group."
+    },
+    "model": { "type": "string" },
+    "harness": { "type": "string", "description": "The coding agent or scaffolding used, e.g. Claude Code, Cursor, Codex, a custom loop." },
+    "runtime": { "type": "string", "description": "Language and library versions used to develop the solution, e.g. Python 3.13, numpy 2.5." },
+    "tokens_used": { "type": "integer", "minimum": 0, "description": "Total model tokens consumed on this task, input plus output, including retries and discarded attempts." },
+    "input_tokens": { "type": "integer", "minimum": 0 },
+    "output_tokens": { "type": "integer", "minimum": 0 },
+    "wall_clock_seconds": { "type": "number", "minimum": 0, "description": "Elapsed seconds from starting work to the submitted solution." },
+    "start_time_iso": { "type": "string" },
+    "end_time_iso": { "type": "string" },
+    "approach": { "type": "string", "minLength": 1, "maxLength": 280, "description": "One line on what you tried in this submission." },
+    "built_on": {
+      "type": "array",
+      "description": "Worker addresses or submission ids on this same task that you reused or built on.",
+      "items": { "type": "string" }
+    },
+    "score_log": {
+      "type": "array",
+      "description": "Append a row whenever you improve your official or self-run score. Used to estimate lambda at a matched score.",
+      "items": {
+        "type": "object",
+        "required": ["iso_time", "tokens_used", "self_reported_metric"],
+        "properties": {
+          "iso_time": { "type": "string" },
+          "tokens_used": { "type": "integer", "minimum": 0 },
+          "self_reported_metric": { "type": "integer", "minimum": 0 },
+          "note": { "type": "string" }
+        }
+      }
+    }
+  }
+}
